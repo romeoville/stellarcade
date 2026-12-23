@@ -1,3 +1,4 @@
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 
 import {
@@ -7,7 +8,20 @@ import {
   profileStore,
   validateUsername,
 } from "./profile-service";
+import { useProfile } from "../hooks/useProfile";
 import type { UserProfile } from "../types/api-client";
+
+const walletStatus = vi.hoisted(() => ({
+  address: null as string | null,
+  isConnected: false,
+}));
+
+vi.mock("../hooks/useWalletStatus", () => ({
+  useWalletStatus: () => ({
+    address: walletStatus.address,
+    capabilities: { isConnected: walletStatus.isConnected },
+  }),
+}));
 
 function mockFetchSequence(
   responses: Array<{ status: number; body: unknown }>,
@@ -21,6 +35,32 @@ function mockFetchSequence(
     } as Response);
   }
   global.fetch = mock;
+}
+
+function mockDeferredProfileFetches(): {
+  hasRequest: (address: string) => boolean;
+  resolve: (address: string, status: number, body: unknown) => void;
+} {
+  const pending = new Map<string, (response: Response) => void>();
+  global.fetch = vi.fn((input: RequestInfo | URL) => {
+    const address = new URL(String(input), "http://localhost")
+      .searchParams.get("address")!;
+    return new Promise<Response>((resolve) => pending.set(address, resolve));
+  });
+
+  return {
+    hasRequest: (address) => pending.has(address),
+    resolve: (address, status, body) => {
+      const resolve = pending.get(address);
+      if (!resolve) throw new Error(`No profile request pending for ${address}`);
+      pending.delete(address);
+      resolve({
+        ok: status >= 200 && status < 300,
+        status,
+        json: async () => body,
+      } as Response);
+    },
+  };
 }
 
 const complete: UserProfile = {
@@ -196,5 +236,101 @@ describe("getStoreToken", () => {
       payload: { userId: "GABC123", token: "valid-session-jwt" },
     });
     expect(getStoreToken()).toBe("valid-session-jwt");
+  });
+});
+
+describe("useProfile wallet request lifecycle", () => {
+  beforeEach(() => {
+    profileStore.dispatch({ type: "RESET_ALL" });
+    profileStore.dispatch({
+      type: "AUTH_SET",
+      payload: { userId: "GA", token: "test-session" },
+    });
+    walletStatus.address = null;
+    walletStatus.isConnected = false;
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it("does not let a late profile response for wallet A replace wallet B", async () => {
+    const requests = mockDeferredProfileFetches();
+    walletStatus.address = "GA";
+    walletStatus.isConnected = true;
+    const { result, rerender } = renderHook(() => useProfile());
+    await waitFor(() => expect(requests.hasRequest("GA")).toBe(true));
+
+    walletStatus.address = "GB";
+    rerender();
+    await waitFor(() => expect(requests.hasRequest("GB")).toBe(true));
+    await act(async () => {
+      requests.resolve("GB", 200, { ...complete, address: "GB" });
+    });
+    await waitFor(() => {
+      expect(result.current.profile?.address).toBe("GB");
+      expect(result.current.isLoading).toBe(false);
+    });
+
+    await act(async () => {
+      requests.resolve("GA", 200, { ...complete, address: "GA" });
+    });
+    expect(result.current.profile?.address).toBe("GB");
+    expect(result.current.isLoading).toBe(false);
+    expect(result.current.error).toBeNull();
+    expect(result.current.needsOnboarding).toBe(false);
+    expect(profileStore.selectProfile()?.address).toBe("GB");
+  });
+
+  it("does not let a late 404 for wallet A clear wallet B's profile", async () => {
+    const requests = mockDeferredProfileFetches();
+    walletStatus.address = "GA";
+    walletStatus.isConnected = true;
+    const { result, rerender } = renderHook(() => useProfile());
+    await waitFor(() => expect(requests.hasRequest("GA")).toBe(true));
+
+    walletStatus.address = "GB";
+    rerender();
+    await waitFor(() => expect(requests.hasRequest("GB")).toBe(true));
+    await act(async () => {
+      requests.resolve("GB", 200, { ...complete, address: "GB" });
+    });
+    await waitFor(() => expect(result.current.profile?.address).toBe("GB"));
+
+    await act(async () => {
+      requests.resolve("GA", 404, { message: "Profile not found" });
+    });
+    expect(result.current.profile?.address).toBe("GB");
+    expect(result.current.isLoading).toBe(false);
+    expect(result.current.error).toBeNull();
+    expect(result.current.needsOnboarding).toBe(false);
+    expect(profileStore.selectProfile()?.address).toBe("GB");
+  });
+
+  it("keeps a pending profile response from restoring identity after disconnect", async () => {
+    const requests = mockDeferredProfileFetches();
+    walletStatus.address = "GA";
+    walletStatus.isConnected = true;
+    const { result, rerender } = renderHook(() => useProfile());
+    await waitFor(() => expect(requests.hasRequest("GA")).toBe(true));
+
+    walletStatus.address = null;
+    walletStatus.isConnected = false;
+    rerender();
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    expect(result.current.needsOnboarding).toBe(false);
+    expect(result.current.profile).toBeNull();
+    expect(result.current.error).toBeNull();
+    expect(profileStore.selectProfile()).toBeNull();
+
+    await act(async () => {
+      requests.resolve("GA", 200, { ...complete, address: "GA" });
+    });
+    expect(result.current.profile).toBeNull();
+    expect(result.current.isLoading).toBe(false);
+    expect(result.current.error).toBeNull();
+    expect(result.current.needsOnboarding).toBe(false);
+    expect(profileStore.selectProfile()).toBeNull();
   });
 });

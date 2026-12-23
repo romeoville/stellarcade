@@ -72,26 +72,44 @@ export type ProfileLookup =
   | { status: "error"; message: string };
 
 /**
- * Read the profile belonging to one address and publish it to the store.
+ * Read the profile belonging to one address and publish it only while the
+ * caller still considers that wallet request active. `isCurrent` is checked
+ * after the request resolves, immediately before publication; stale results
+ * are returned to their caller but never change shared profile state.
  *
  * "Not found" is a first-class outcome, not an error: a wallet with no
  * profile is simply new. Callers must never substitute a default identity
  * for it.
  */
-export async function fetchProfile(address: string): Promise<ProfileLookup> {
+export async function fetchProfile(
+  address: string,
+  isCurrent: () => boolean,
+): Promise<ProfileLookup> {
   const client = createProfileApiClient();
-  const result = await client.getProfile(address);
+  let result;
+  try {
+    result = await client.getProfile(address);
+  } catch (error) {
+    return {
+      status: "error",
+      message: error instanceof Error ? error.message : "Profile request failed.",
+    };
+  }
 
   if (result.success && result.data) {
-    profileStore.dispatch({
-      type: "PROFILE_SET",
-      payload: { profile: result.data },
-    });
+    if (isCurrent()) {
+      profileStore.dispatch({
+        type: "PROFILE_SET",
+        payload: { profile: result.data },
+      });
+    }
     return { status: "found", profile: result.data };
   }
 
   if (!result.success && result.error.status === 404) {
-    profileStore.dispatch({ type: "PROFILE_CLEAR" });
+    if (isCurrent()) {
+      profileStore.dispatch({ type: "PROFILE_CLEAR" });
+    }
     return { status: "not-found" };
   }
 

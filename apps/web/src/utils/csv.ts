@@ -40,29 +40,62 @@ export interface DownloadCsvOptions {
   content: string;
 }
 
+/**
+ * Downloads CSV content when the required browser APIs are available.
+ * Returns false on non-DOM environments or failed browser operations, while
+ * always attempting to remove the temporary anchor and revoke its object URL.
+ */
 export function downloadCsv(options: DownloadCsvOptions): boolean {
   const { filename, content } = options;
 
   if (
+    typeof document === "undefined" ||
+    !document.body ||
+    typeof document.createElement !== "function" ||
+    typeof document.body.appendChild !== "function" ||
+    typeof document.body.removeChild !== "function" ||
     typeof Blob === "undefined" ||
     typeof URL === "undefined" ||
-    typeof URL.createObjectURL !== "function"
+    typeof URL.createObjectURL !== "function" ||
+    typeof URL.revokeObjectURL !== "function"
   ) {
     return false;
   }
 
-  const blob = new Blob([content], { type: "text/csv;charset=utf-8;" });
-  const url = URL.createObjectURL(blob);
+  let anchor: HTMLAnchorElement | null = null;
+  let url: string | null = null;
+  let completed = false;
+  let cleanupSucceeded = true;
 
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = filename;
-  anchor.style.display = "none";
-  document.body.appendChild(anchor);
-  anchor.click();
-  document.body.removeChild(anchor);
+  try {
+    const blob = new Blob([content], { type: "text/csv;charset=utf-8;" });
+    anchor = document.createElement("a");
+    url = URL.createObjectURL(blob);
+    anchor.href = url;
+    anchor.download = filename;
+    anchor.style.display = "none";
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    completed = true;
+  } catch {
+    return false;
+  } finally {
+    if (anchor?.parentNode) {
+      try {
+        anchor.parentNode.removeChild(anchor);
+      } catch {
+        cleanupSucceeded = false;
+      }
+    }
+    if (url !== null) {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        cleanupSucceeded = false;
+      }
+    }
+  }
 
-  setTimeout(() => URL.revokeObjectURL(url), 100);
-
-  return true;
+  return completed && cleanupSucceeded;
 }

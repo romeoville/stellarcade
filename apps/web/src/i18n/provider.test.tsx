@@ -32,9 +32,21 @@ function Probe() {
     <div>
       <span data-testid="locale">{locale}</span>
       <span data-testid="title">{t("app.title")}</span>
+      <span data-testid="home">{t("nav.home")}</span>
       <button onClick={() => setLocale("es")}>switch</button>
     </div>
   );
+}
+
+function dispatchStorage(key: string | null, newValue: string | null): void {
+  act(() => {
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        key,
+        newValue,
+      }),
+    );
+  });
 }
 
 describe("I18nProvider", () => {
@@ -85,6 +97,58 @@ describe("I18nProvider", () => {
     await waitFor(() => expect(screen.getByTestId("locale")).toHaveTextContent("es"));
 
     expect(localStorage.getItem("stellarcade_locale")).toBe("es");
+  });
+
+  it("synchronizes supported storage changes without writing back and resets on removal", async () => {
+    const setItem = vi.spyOn(localStorage, "setItem");
+    render(
+      <I18nProvider>
+        <Probe />
+      </I18nProvider>,
+    );
+    await act(async () => {});
+
+    setItem.mockClear();
+    dispatchStorage("stellarcade_locale", "es");
+    await waitFor(() => {
+      expect(screen.getByTestId("locale")).toHaveTextContent("es");
+      expect(screen.getByTestId("home")).toHaveTextContent("Inicio");
+    });
+    expect(document.documentElement.lang).toBe("es-ES");
+    expect(setItem).not.toHaveBeenCalled();
+
+    dispatchStorage("stellarcade_locale", "unsupported");
+    dispatchStorage("another_key", "fr");
+    expect(screen.getByTestId("locale")).toHaveTextContent("es");
+    expect(screen.getByTestId("home")).toHaveTextContent("Inicio");
+    expect(setItem).not.toHaveBeenCalled();
+
+    localStorage.removeItem("stellarcade_locale");
+    dispatchStorage("stellarcade_locale", null);
+    await waitFor(() => {
+      expect(screen.getByTestId("locale")).toHaveTextContent("en");
+      expect(screen.getByTestId("home")).toHaveTextContent("Home");
+    });
+    expect(document.documentElement.lang).toBe("en-US");
+    expect(setItem).not.toHaveBeenCalled();
+  });
+
+  it("removes the storage listener on unmount", async () => {
+    const addListener = vi.spyOn(window, "addEventListener");
+    const removeListener = vi.spyOn(window, "removeEventListener");
+    const { unmount } = render(
+      <I18nProvider>
+        <Probe />
+      </I18nProvider>,
+    );
+    await act(async () => {});
+    const storageListener = addListener.mock.calls.find(
+      ([type]) => type === "storage",
+    )?.[1];
+
+    expect(storageListener).toBeDefined();
+    unmount();
+    expect(removeListener).toHaveBeenCalledWith("storage", storageListener);
   });
 });
 

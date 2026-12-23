@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   fetchProfile,
@@ -28,49 +28,87 @@ export interface UseProfileResult {
  */
 export function useProfile(): UseProfileResult {
   const wallet = useWalletStatus();
-  const [profile, setProfile] = useState<UserProfile | null>(() =>
+  const [storedProfile, setStoredProfile] = useState<UserProfile | null>(() =>
     profileStore.selectProfile() ?? null,
   );
-  const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [loadingAddress, setLoadingAddress] = useState<string | null>(null);
+  const [completedAddress, setCompletedAddress] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<{
+    address: string;
+    message: string;
+  } | null>(null);
+  const requestGeneration = useRef(0);
 
   // One subscription to the shared store keeps this in sync with writes made
   // anywhere else in the app.
   useEffect(() => {
     return profileStore.subscribe(() => {
-      setProfile(profileStore.selectProfile() ?? null);
+      setStoredProfile(profileStore.selectProfile() ?? null);
     });
   }, []);
 
   const address = wallet.address;
   const isConnected = wallet.capabilities.isConnected;
+  const activeWallet = useRef({ address, isConnected });
+  activeWallet.current = { address, isConnected };
+
+  useEffect(
+    () => () => {
+      requestGeneration.current += 1;
+    },
+    [],
+  );
 
   const load = useCallback(async () => {
+    const requestId = ++requestGeneration.current;
     if (!isConnected || !address) {
       profileStore.dispatch({ type: "PROFILE_CLEAR" });
-      setError(null);
+      setLoadingAddress(null);
+      setCompletedAddress(null);
+      setLoadError(null);
       return;
     }
 
-    setIsLoading(true);
-    setError(null);
-    const lookup = await fetchProfile(address);
-    if (lookup.status === "error") {
-      setError(lookup.message);
+    if (profileStore.selectProfile()?.address !== address) {
+      profileStore.dispatch({ type: "PROFILE_CLEAR" });
     }
-    setIsLoading(false);
+    setLoadingAddress(address);
+    setLoadError(null);
+
+    const isCurrent = () =>
+      requestGeneration.current === requestId &&
+      activeWallet.current.isConnected &&
+      activeWallet.current.address === address;
+    const lookup = await fetchProfile(address, isCurrent);
+    if (!isCurrent()) return;
+
+    if (lookup.status === "error") {
+      setLoadError({ address, message: lookup.message });
+    }
+    setLoadingAddress(null);
+    setCompletedAddress(address);
   }, [isConnected, address]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
+  const profile =
+    isConnected && storedProfile?.address === address ? storedProfile : null;
+  const isLoading =
+    isConnected &&
+    !!address &&
+    (loadingAddress === address || completedAddress !== address);
+  const error =
+    isConnected && loadError?.address === address ? loadError.message : null;
+
   return {
     profile,
     isLoading,
     // Only meaningful once a wallet is actually connected — a disconnected
     // visitor is not "un-onboarded", they simply have no wallet yet.
-    needsOnboarding: isConnected && !isLoading && needsOnboarding(profile),
+    needsOnboarding:
+      isConnected && !isLoading && !error && needsOnboarding(profile),
     error,
     refresh: load,
   };

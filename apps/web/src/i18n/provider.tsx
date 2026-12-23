@@ -113,27 +113,30 @@ export const I18nProvider: React.FC<I18nProviderProps> = ({
   const [locale, setLocaleState] = useState<Locale>(() => resolveInitialLocale(defaultLocale));
   const [messageRegistry, setMessageRegistry] = useState(STATIC_MESSAGES);
 
-  const applyLocaleUpdate = async (newLocale: Locale, persist: boolean) => {
-    if (newLocale === locale) return;
+  const applyLocaleUpdate = React.useCallback(
+    async (newLocale: Locale, persist: boolean) => {
+      if (newLocale === locale) return;
 
-    if (!messageRegistry[newLocale] || Object.keys(messageRegistry[newLocale]).length === 0) {
-      const newMessages = await loadMessages(newLocale);
-      setMessageRegistry((prev) => ({
-        ...prev,
-        [newLocale]: newMessages,
-      }));
-    }
-
-    if (persist) {
-      try {
-        localStorage.setItem(LOCALE_STORAGE_KEY, newLocale);
-      } catch {
-        // ignore
+      if (!messageRegistry[newLocale] || Object.keys(messageRegistry[newLocale]).length === 0) {
+        const newMessages = await loadMessages(newLocale);
+        setMessageRegistry((prev) => ({
+          ...prev,
+          [newLocale]: newMessages,
+        }));
       }
-    }
 
-    setLocaleState(newLocale);
-  };
+      if (persist) {
+        try {
+          localStorage.setItem(LOCALE_STORAGE_KEY, newLocale);
+        } catch {
+          // ignore
+        }
+      }
+
+      setLocaleState(newLocale);
+    },
+    [locale, messageRegistry],
+  );
 
   const changeLocale = async (newLocale: Locale) => {
     await applyLocaleUpdate(newLocale, true);
@@ -200,6 +203,23 @@ export const I18nProvider: React.FC<I18nProviderProps> = ({
   React.useEffect(() => {
     document.documentElement.lang = resolveIntlLocale(locale);
   }, [locale]);
+
+  React.useEffect(() => {
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key !== LOCALE_STORAGE_KEY) return;
+
+      // Storage events originate in another tab; apply them without persisting
+      // back. Removing the key restores the locale selected at initialization.
+      if (isSupportedLocale(event.newValue)) {
+        void applyLocaleUpdate(event.newValue, false);
+      } else if (event.newValue === null) {
+        void applyLocaleUpdate(resolveInitialLocale(defaultLocale), false);
+      }
+    };
+
+    window.addEventListener("storage", handleStorage);
+    return () => window.removeEventListener("storage", handleStorage);
+  }, [applyLocaleUpdate, defaultLocale]);
 
   const value: I18nContextType = {
     locale,
