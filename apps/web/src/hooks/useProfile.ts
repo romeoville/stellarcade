@@ -31,6 +31,10 @@ export function useProfile(): UseProfileResult {
   const [storedProfile, setStoredProfile] = useState<UserProfile | null>(() =>
     profileStore.selectProfile() ?? null,
   );
+  const [fetchedProfile, setFetchedProfile] = useState<{
+    walletAddress: string;
+    profile: UserProfile;
+  } | null>(null);
   const [loadingAddress, setLoadingAddress] = useState<string | null>(null);
   const [completedAddress, setCompletedAddress] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<{
@@ -63,6 +67,7 @@ export function useProfile(): UseProfileResult {
     const requestId = ++requestGeneration.current;
     if (!isConnected || !address) {
       profileStore.dispatch({ type: "PROFILE_CLEAR" });
+      setFetchedProfile(null);
       setLoadingAddress(null);
       setCompletedAddress(null);
       setLoadError(null);
@@ -82,7 +87,11 @@ export function useProfile(): UseProfileResult {
     const lookup = await fetchProfile(address, isCurrent);
     if (!isCurrent()) return;
 
-    if (lookup.status === "error") {
+    if (lookup.status === "found") {
+      setFetchedProfile({ walletAddress: address, profile: lookup.profile });
+    } else if (lookup.status === "not-found") {
+      setFetchedProfile(null);
+    } else {
       setLoadError({ address, message: lookup.message });
     }
     setLoadingAddress(null);
@@ -93,8 +102,13 @@ export function useProfile(): UseProfileResult {
     void load();
   }, [load]);
 
-  const profile =
-    isConnected && storedProfile?.address === address ? storedProfile : null;
+  const profile = !isConnected
+    ? null
+    : storedProfile?.address === address
+      ? storedProfile
+      : fetchedProfile?.walletAddress === address
+        ? fetchedProfile.profile
+        : null;
   const isLoading =
     isConnected &&
     !!address &&
